@@ -112,6 +112,7 @@ flutter:
     - lib/apps/seal_check/assets/
     - lib/assets/devices/phone-app.png
     - lib/assets/fonts/OFL.txt
+    - lib/apps/noise_generator/assets/
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 
   # An image asset can refer to one or more resolution-specific "variants", seeq

@@ -13,6 +13,7 @@ import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/connector_activity_indicator.dart';
 import 'package:open_wearable/widgets/recording_activity_indicator.dart';
 import 'package:open_wearable/widgets/sensors/sensor_page_spacing.dart';
+import 'package:open_wearable/apps/noise_generator/widgets/noise_generator_page.dart';
 import 'package:provider/provider.dart';
 
 /// Metadata and launch configuration for one built-in wearable app.
@@ -130,6 +131,15 @@ final List<AppInfo> _apps = [
         );
       },
     ),
+  ),
+  AppInfo(
+    logoPath: "lib/apps/noise_generator/assets/logo.png",
+    title: "Noise Generator",
+    description: "Generate various noise signals",
+    supportedDevices: const [],
+    requiredCapabilities: const [],
+    accentColor: _appAccentColor,
+    widget: const NoiseGeneratorPage(),
   ),
   AppInfo(
     logoPath: "lib/apps/heart_tracker/assets/logo.png",
@@ -254,7 +264,8 @@ class AppsPage extends StatelessWidget {
     final enabledApps = <_AppListEntry>[];
     final disabledApps = <_AppListEntry>[];
     for (final app in _apps) {
-      final isEnabled = connectedWearableNames.any(
+      final isEnabled = app.supportedDevices.isEmpty || 
+      connectedWearableNames.any(
         (wearableName) => wearableIsCompatibleWithApp(
           wearableName: wearableName,
           supportedDevicePrefixes: app.supportedDevices,
