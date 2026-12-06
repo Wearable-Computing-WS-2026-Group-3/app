@@ -1,14 +1,11 @@
-import 'dart:ffi';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart';
+import 'package:open_wearable/apps/acoustic_anchor/view/position_view.dart';
 import 'package:open_wearable/apps/posture_tracker/model/earable_attitude_tracker.dart';
 import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/devices/devices_page.dart';
-import 'package:path/path.dart';
 import 'package:provider/provider.dart';
 
 class AcousticAnchorView extends StatefulWidget {
@@ -39,24 +36,17 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
 
   @override
   void initState() {
-
+    super.initState();
+    findPartner(wearable, context.read<WearablesProvider>()).then(_updatePartner);
   }
 
   @override
-  void dispose() {}
-
-  @override
   Widget build(BuildContext context) {
-    WearablesProvider provider = context.read<WearablesProvider>();
-
-    findPartner(wearable, provider).then(_updatePartner);
-
-
     return PlatformScaffold(
       appBar: PlatformAppBar(
         title: PlatformText('Acoustic Anchor'),
       ),
-      body: ListView(
+      body: Column(
         children: [
           DeviceRow(
               group: deviceGroup ?? WearableDisplayGroup.single(wearable: wearable),),
@@ -76,7 +66,9 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
                       PlatformSwitch(
                         value: manualPosition,
                         onChanged: (newValue) {
-                          manualPosition = newValue;
+                          setState(() {
+                            manualPosition = newValue;
+                          });
                         },
                          ),
                     ],
@@ -84,22 +76,11 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
               ],),
             ),
           ),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-              child: Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    return Align(
-                      alignment: Alignment.center,
-                      child: SizedBox(
-                        width: constraints.maxWidth,
-                        child: Expanded(
-                          child: _buildPositionView(context),),
-                      ),
-                      );
-                  },
-                  ),
+          Expanded(
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                child: const PositionView(),
               ),
             ),
           ),
@@ -113,15 +94,6 @@ _updatePartner(Wearable? newPartner) {
     partner = newPartner;
     showPartner(newPartner);
   }
-}
-
-Widget _buildPositionView(
-  BuildContext context,
-) {
-  return Image.asset(
-    "lib/apps/acoustic_anchor/assets/human_top.png",
-    fit: BoxFit.contain,);
-
 }
 
 Future<Wearable?> findPartner(
