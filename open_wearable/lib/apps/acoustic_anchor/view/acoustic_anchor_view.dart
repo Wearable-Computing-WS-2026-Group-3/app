@@ -1,3 +1,5 @@
+import 'dart:ffi';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
@@ -6,6 +8,7 @@ import 'package:open_wearable/apps/posture_tracker/model/earable_attitude_tracke
 import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/devices/devices_page.dart';
+import 'package:path/path.dart';
 import 'package:provider/provider.dart';
 
 class AcousticAnchorView extends StatefulWidget {
@@ -19,40 +22,24 @@ class AcousticAnchorView extends StatefulWidget {
   required this.deviceId});
 
   @override
-  State<AcousticAnchorView> createState() => _AcousticAnchorViewState();
+  State<AcousticAnchorView> createState() => _AcousticAnchorViewState(wearable: wearable );
 }
 
 class _AcousticAnchorViewState extends State<AcousticAnchorView> {
-  late final WearablesProvider _wearablesProvider;
-  Wearable? _wearable;
+  Wearable wearable;
+  WearableDisplayGroup? deviceGroup;
+
+  _AcousticAnchorViewState({
+    required this.wearable
+  });
 
   bool manualPosition = false;
 
+  Wearable? partner;
+
   @override
   void initState() {
-    super.initState();
-    _wearablesProvider = context.read<WearablesProvider>();
-    _wearablesProvider.addListener(_updateConnection);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      _updateConnection();
-    });
-  }
 
-  void _updateConnection() {
-    final wearable = _wearablesProvider.wearables
-        .where((device) => device.deviceId == widget.wearable.deviceId)
-        .firstOrNull;
-    if (identical(wearable, _wearable)) {
-      return;
-    }
-    setState(() {
-      _wearable = wearable;
-      if (wearable == null) {
-        return;
-      }});
   }
 
   @override
@@ -60,6 +47,11 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
 
   @override
   Widget build(BuildContext context) {
+    WearablesProvider provider = context.read<WearablesProvider>();
+
+    findPartner(wearable, provider).then(_updatePartner);
+
+
     return PlatformScaffold(
       appBar: PlatformAppBar(
         title: PlatformText('Acoustic Anchor'),
@@ -67,8 +59,8 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
       body: ListView(
         children: [
           DeviceRow(
-              group: WearableDisplayGroup.single(
-                  wearable: _wearable!,),),
+              group: deviceGroup ?? WearableDisplayGroup.single(wearable: wearable),),
+          
           Card(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
@@ -115,6 +107,12 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
       ),
     );
   }
+
+_updatePartner(Wearable? newPartner) {
+  if(newPartner != null) {
+    partner = newPartner;
+    showPartner(newPartner);
+  }
 }
 
 Widget _buildPositionView(
@@ -124,4 +122,39 @@ Widget _buildPositionView(
     "lib/apps/acoustic_anchor/assets/human_top.png",
     fit: BoxFit.contain,);
 
+}
+
+Future<Wearable?> findPartner(
+    Wearable selected,
+    WearablesProvider provider,
+    ) async {
+  final groups = await buildWearableDisplayGroups(
+    List<Wearable>.of(provider.wearables),
+    shouldCombinePair: (_, __) => false,
+  );
+
+  for (final group in groups) {
+    if (group.primary.deviceId != selected.deviceId) {
+      return group.primary;
+    }
+  }
+  return null;
+}
+
+Future<void> showPartner(Wearable partner) async {
+  final groups = await buildWearableDisplayGroups(
+    [wearable, partner],
+    shouldCombinePair: (_, __) => true,
+  );
+
+  if (!mounted) return;
+
+  setState(() {
+    deviceGroup = groups.firstWhere(
+      (group) => group.members.any(
+        (device) => device.deviceId == wearable.deviceId,
+      ),
+    );
+  });
+}
 }
