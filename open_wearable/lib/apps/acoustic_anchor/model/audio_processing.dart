@@ -1,56 +1,64 @@
 // ---------------------------------------------------------------------------
-// Dart-Seite des räumlichen Audios (FFI-Anbindung an libspatial_audio.so).
+// Dart side of the spatial audio (FFI binding to libspatial_audio.so).
 //
-// Ort: lib/apps/acoustic_anchor/model/audio_processing.dart
+// Location: lib/apps/acoustic_anchor/model/audio_processing.dart
 //
-// WIE DAS ZUSAMMENSPIELT
-//   Dart schickt nur Zahlen (Winkel, Distanz). Die gesamte Audioverarbeitung (Steam Audio,
-//   Oboe) läuft nativ auf einem eigenen Echtzeit-Thread. Dart wird dadurch nie Teil des
-//   Audio-Pfads, ruckelnde UI stört den Klang nicht.
+// HOW IT FITS TOGETHER
+//   Dart only sends numbers (angle, distance). All audio processing (Steam Audio,
+//   Oboe) runs natively on its own real-time thread. Dart is therefore never part of the
+//   audio path, so a janky UI does not disturb the sound.
 //
-//   Dart  --FFI-->  sa_set_position()  --atomic-->  Audio-Thread  -->  Kopfhörer
+//   Dart  --FFI-->  sa_set_position()  --atomic-->  audio thread  -->  headphones
 //
-// BENUTZUNG
+// USAGE
 //   final audio = AudioProcessing.instance;
-//   audio.start();                         // Testsignal: Rauschimpulse
-//   audio.setPosition(angleDeg: 30, distanceM: 1.5);   // bei jedem Sensor-Update
+//   audio.start();                         // test signal: noise bursts
+//   audio.setPosition(angleDeg: 30, distanceM: 1.5);   // on every sensor update
 //   audio.stop();
 //
-// KOORDINATEN
-//   Winkel in Grad, 0 = geradeaus, +90 = rechts, -90 = links, 180 = hinten.
-//   Zählt euer Sensor anders (z. B. im Uhrzeigersinn von oben), rechne vorher um.
+// COORDINATES
+//   Angle in degrees, 0 = straight ahead, +90 = right, -90 = left, 180 = behind.
+//   If your sensor counts differently (e.g. clockwise seen from above), convert first.
 // ---------------------------------------------------------------------------
 import 'dart:ffi';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart'; // calloc: nativer Speicher, den der GC nicht verschiebt
+import 'package:ffi/ffi.dart'; // calloc: native memory that the GC does not move
 
-// --- Signaturen ------------------------------------------------------------
-// Jede C-Funktion braucht ZWEI Typbeschreibungen: wie sie in C aussieht (Int32, Float)
-// und wie Dart sie sieht (int, double). dart:ffi übersetzt dazwischen.
-// Die Namen unten müssen exakt zu spatial_audio.h passen.
+// --- Signatures ------------------------------------------------------------
+// Every C function needs TWO type descriptions: how it looks in C (Int32, Float)
+// and how Dart sees it (int, double). dart:ffi translates between them.
+// The names below must match spatial_audio.h exactly.
 typedef _StartC = Int32 Function(Pointer<Float> samples, Int32 count);
 typedef _StartDart = int Function(Pointer<Float> samples, int count);
 typedef _SetPositionC = Void Function(Float azimuthDeg, Float distanceM);
 typedef _SetPositionDart = void Function(double azimuthDeg, double distanceM);
 typedef _StopC = Void Function();
 typedef _StopDart = void Function();
+typedef _RenderWavC = Int32 Function(
+    Pointer<Utf8> path, Float azimuthDeg, Float distanceM, Float seconds);
+typedef _RenderWavDart = int Function(
+    Pointer<Utf8> path, double azimuthDeg, double distanceM, double seconds);
 
 class AudioProcessing {
   AudioProcessing._();
 
+  /// There is exactly one audio stream, hence exactly one instance.
   static final AudioProcessing instance = AudioProcessing._();
 
+  // The library is only loaded on first access (late final), not at app start.
   late final _StartDart _start;
   late final _SetPositionDart _setPosition;
   late final _StopDart _stop;
+  late final _RenderWavDart _renderWav;
   bool _loaded = false;
 
   bool _running = false;
   double _azimuthDeg = 0;
   double _distanceM = 1;
 
+  /// Is the output currently running?
   bool get isRunning => _running;
 
   void _load() {
@@ -58,30 +66,31 @@ class AudioProcessing {
     if (!Platform.isAndroid) {
       throw UnsupportedError('AudioProcessing ist nur auf Android verfügbar.');
     }
-    // Gradle packt libspatial_audio.so (aus CMake) ins APK, Android findet sie per Namen.
+    // Gradle packs libspatial_audio.so (built by CMake) into the APK, Android finds it by name.
     final lib = DynamicLibrary.open('libspatial_audio.so');
     _start = lib.lookupFunction<_StartC, _StartDart>('sa_start');
-    // isLeaf: schneller Aufruf ohne Übergabe-Overhead. Erlaubt, weil die C-Funktion kurz ist
-    // und nie zurück in Dart ruft. Wichtig bei vielen Aufrufen pro Sekunde (Head-Tracking).
+    // isLeaf: fast call without hand-over overhead. Allowed because the C function is short
+    // and never calls back into Dart. Important for many calls per second (head tracking).
     _setPosition = lib.lookupFunction<_SetPositionC, _SetPositionDart>(
       'sa_set_position',
       isLeaf: true,
     );
     _stop = lib.lookupFunction<_StopC, _StopDart>('sa_stop');
+    _renderWav = lib.lookupFunction<_RenderWavC, _RenderWavDart>('sa_render_wav');
     _loaded = true;
   }
 
-  /// Startet die Ausgabe. Ohne [mono] läuft ein eingebautes Testsignal (Rauschimpulse,
-  /// gut zu orten). [mono] = Mono-Samples (-1..1) mit 48 kHz, wird in Schleife abgespielt.
-  /// Wirft [StateError], wenn der Start scheitert.
+  /// Starts the output. Without [mono], a built-in test signal plays (noise bursts,
+  /// easy to localize). [mono] = mono samples (-1..1) at 48 kHz, played in a loop.
+  /// Throws [StateError] if starting fails.
   void start([Float32List? mono]) {
     _load();
     int result;
     if (mono == null) {
       result = _start(nullptr, 0);
     } else {
-      // Dart-Speicher darf nicht direkt an C gehen (der GC kann ihn verschieben). Darum:
-      // nativen Speicher reservieren, kopieren, übergeben, freigeben. C kopiert selbst weiter.
+      // Dart memory must not be passed directly to C (the GC may move it). So:
+      // allocate native memory, copy, pass, free. C makes its own copy.
       final ptr = calloc<Float>(mono.length);
       try {
         ptr.asTypedList(mono.length).setAll(0, mono);
@@ -94,26 +103,72 @@ class AudioProcessing {
       throw StateError('Audiostart fehlgeschlagen: ${_describe(result)}');
     }
     _running = true;
-    // Zuletzt gemerkte Position sofort anwenden (falls vor dem Start schon gesetzt).
+    // Apply the last remembered position right away (in case it was set before starting).
     _setPosition(_azimuthDeg, _distanceM);
   }
 
-  /// Setzt die Position der Quelle relativ zum Kopf. Beliebig oft aufrufbar.
-  /// Ungültige Werte (NaN, unendlich) werden ignoriert, damit ein fehlerhafter Sensorwert
-  /// nicht den Audio-Thread vergiftet.
+  /// Sets the position of the source relative to the head. May be called as often as needed.
+  /// Invalid values (NaN, infinity) are ignored so that a faulty sensor value
+  /// cannot poison the audio thread.
   void setPosition({required double angleDeg, required double distanceM}) {
     if (!angleDeg.isFinite || !distanceM.isFinite) return;
-    // Auf -180..180 bringen. Dart-% liefert bei positivem Teiler nie negative Werte.
+    // Bring into -180..180. Dart's % never returns negative values for a positive divisor.
     _azimuthDeg = (angleDeg + 180) % 360 - 180;
     _distanceM = distanceM < 0.1 ? 0.1 : distanceM;
     if (_running) _setPosition(_azimuthDeg, _distanceM);
   }
 
-  /// Stoppt die Ausgabe und gibt den nativen Audio-Stream frei.
+  /// Stops the output and releases the native audio stream.
   void stop() {
     if (!_loaded) return;
     _stop();
     _running = false;
+  }
+
+  /// Renders the test signal at a fixed position into a WAV file (stereo, 16 bit, 48 kHz),
+  /// without audio output. Uses exactly the same renderer (Steam Audio) as the live output.
+  /// Throws [StateError] if anything fails.
+  void renderToWav({
+    required String path,
+    required double angleDeg,
+    double distanceM = 1.0,
+    double seconds = 4.0,
+  }) {
+    _load();
+    final nativePath = path.toNativeUtf8();
+    try {
+      final result = _renderWav(nativePath, angleDeg, distanceM, seconds);
+      if (result != 0) {
+        throw StateError('WAV-Export fehlgeschlagen (Code $result): $path');
+      }
+    } finally {
+      calloc.free(nativePath);
+    }
+  }
+
+  /// Creates one WAV file each for 0°, ±45°, ±90°, ±135° and 180° in [directory].
+  /// File names e.g. winkel_000.wav, winkel_+045.wav (right), winkel_-045.wav (left).
+  /// Returns the paths of the created files.
+  List<String> exportAngleSamples(
+    String directory, {
+    double distanceM = 1.0,
+    double seconds = 4.0,
+  }) {
+    const angles = [0, 45, -45, 90, -90, 135, -135, 180];
+    Directory(directory).createSync(recursive: true);
+    final files = <String>[];
+    for (final a in angles) {
+      final sign = a > 0 ? '+' : (a < 0 ? '-' : '');
+      final name = 'winkel_$sign${a.abs().toString().padLeft(3, '0')}.wav';
+      final path = '$directory/$name';
+      renderToWav(
+          path: path,
+          angleDeg: a.toDouble(),
+          distanceM: distanceM,
+          seconds: seconds);
+      files.add(path);
+    }
+    return files;
   }
 
   String _describe(int code) {

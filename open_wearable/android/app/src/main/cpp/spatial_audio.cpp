@@ -1,15 +1,15 @@
 // ---------------------------------------------------------------------------
-// Android-Anbindung über Oboe (läuft ab API 21) + C-Funktionen für Dart.
+// Android integration via Oboe (works from API 21) + C functions for Dart.
 //
-// Oboe ist Googles Audio-Bibliothek für Low-Latency-Audio. Sie wählt selbst:
-//   - Android 8.1+ : AAudio (schnell)
-//   - älter        : OpenSL ES (etwas mehr Latenz)
-// Unser Code bleibt für beide Fälle identisch.
+// Oboe is Google's audio library for low-latency audio. It picks the backend itself:
+//   - Android 8.1+ : AAudio (fast)
+//   - older        : OpenSL ES (slightly more latency)
+// Our code stays identical for both cases.
 //
 // Threads:
-//   - Dart-Thread:  ruft sa_start / sa_set_position / sa_stop auf.
-//   - Audio-Thread: wird von Oboe gestartet und ruft onAudioReady() im Takt der
-//                   Hardware auf (alle paar Millisekunden). Läuft komplett nativ.
+//   - Dart thread:  calls sa_start / sa_set_position / sa_stop.
+//   - Audio thread: started by Oboe, calls onAudioReady() in step with the hardware
+//                   (every few milliseconds). Runs entirely natively.
 // ---------------------------------------------------------------------------
 #include "spatial_audio.h"
 
@@ -20,6 +20,7 @@
 #include <mutex>
 #include <vector>
 
+#include "offline_render.h"
 #include "renderer.h"
 
 #define LOG_TAG "SpatialAudio"
@@ -29,15 +30,15 @@ namespace {
 
 constexpr int kSampleRate = 48000;
 
-// Eingebautes Testsignal: 60-ms-Rauschimpulse mit Abklingen, alle 0,5 s.
-// Rauschen mit scharfen Einsätzen ist leicht zu orten (Sinus dagegen kaum).
+// Built-in test signal: 60 ms noise bursts with decay, every 0.5 s.
+// Noise with sharp onsets is easy to localize (a sine tone is hardly localizable).
 std::vector<float> makeTestSignal() {
   std::vector<float> s(kSampleRate * 2, 0.0f);
   uint32_t rng = 12345;
   const int burst = kSampleRate * 60 / 1000;
   for (int start = 0; start < static_cast<int>(s.size()); start += kSampleRate / 2) {
     for (int i = 0; i < burst && start + i < static_cast<int>(s.size()); ++i) {
-      rng = rng * 1664525u + 1013904223u;  // einfacher Zufallsgenerator (LCG)
+      rng = rng * 1664525u + 1013904223u;  // simple random number generator (LCG)
       float noise = (static_cast<float>(rng >> 8) / 8388608.0f) - 1.0f;
       float env = 1.0f - static_cast<float>(i) / burst;
       s[start + i] = 0.5f * noise * env;
@@ -46,21 +47,21 @@ std::vector<float> makeTestSignal() {
   return s;
 }
 
-// Oboe ruft diese Klasse auf. Sie verbindet die Hardware mit unserem Renderer.
+// Oboe calls this class. It connects the hardware to our renderer.
 class Callback : public oboe::AudioStreamDataCallback,
                  public oboe::AudioStreamErrorCallback {
  public:
   explicit Callback(BinauralRenderer* r) : renderer_(r) {}
 
-  // Die Hardware braucht numFrames neue Stereo-Frames. Sofort liefern, nie warten.
+  // The hardware needs numFrames new stereo frames. Deliver immediately, never wait.
   oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audioData,
                                         int32_t numFrames) override {
     renderer_->render(static_cast<float*>(audioData), numFrames);
     return oboe::DataCallbackResult::Continue;
   }
 
-  // z. B. Kopfhörer abgesteckt. Produktiv: hier den Stream auf einem anderen
-  // Thread neu starten (nicht direkt im Callback).
+  // E.g. headphones unplugged. For production: restart the stream from another
+  // thread here (not directly inside the callback).
   void onErrorAfterClose(oboe::AudioStream*, oboe::Result error) override {
     LOGE("Oboe error: %s", oboe::convertToText(error));
   }
@@ -69,8 +70,8 @@ class Callback : public oboe::AudioStreamDataCallback,
   BinauralRenderer* renderer_;
 };
 
-// Der Mutex schützt nur Start/Stop/Position gegeneinander (Dart-Seite).
-// Der Audio-Thread nimmt ihn NIE, er darf nie warten.
+// The mutex only protects start/stop/position against each other (Dart side).
+// The audio thread NEVER takes it, it must never wait.
 std::mutex g_mutex;
 std::unique_ptr<BinauralRenderer> g_renderer;
 std::shared_ptr<Callback> g_callback;
@@ -79,10 +80,10 @@ std::shared_ptr<oboe::AudioStream> g_stream;
 void stopLocked() {
   if (g_stream) {
     g_stream->requestStop();
-    g_stream->close();  // wartet, bis der Audio-Thread beendet ist
+    g_stream->close();  // waits until the audio thread has finished
     g_stream.reset();
   }
-  // Erst NACH dem Schließen freigeben, sonst greift der Audio-Thread ins Leere.
+  // Only release AFTER closing, otherwise the audio thread would access freed memory.
   g_callback.reset();
   g_renderer.reset();
 }
@@ -93,18 +94,18 @@ extern "C" {
 
 SA_EXPORT int32_t sa_start(const float* samples, int32_t count) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  stopLocked();  // doppelter Start ist harmlos
+  stopLocked();  // starting twice is harmless
 
   g_renderer = std::make_unique<BinauralRenderer>(static_cast<float>(kSampleRate));
-  // Steam Audio einrichten (Context, HRTF, Effekt). Das reserviert Speicher und darf
-  // deshalb NICHT im Audio-Thread passieren, sondern hier, vor dem Öffnen des Streams.
+  // Set up Steam Audio (context, HRTF, effect). This allocates memory and therefore must
+  // NOT happen on the audio thread, but here, before the stream is opened.
   if (!g_renderer->init()) {
     LOGE("Steam Audio init failed");
     g_renderer.reset();
     return -4;
   }
   if (samples != nullptr && count > 0) {
-    g_renderer->setSource(std::vector<float>(samples, samples + count));  // kopiert
+    g_renderer->setSource(std::vector<float>(samples, samples + count));  // copies
   } else {
     g_renderer->setSource(makeTestSignal());
   }
@@ -115,10 +116,10 @@ SA_EXPORT int32_t sa_start(const float* samples, int32_t count) {
       ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
       ->setSharingMode(oboe::SharingMode::Shared)
       ->setFormat(oboe::AudioFormat::Float)
-      ->setChannelCount(oboe::ChannelCount::Stereo)  // links/rechts für Kopfhörer
+      ->setChannelCount(oboe::ChannelCount::Stereo)  // left/right for headphones
       ->setSampleRate(kSampleRate)
-      // Erlaubt Oboe, Format/Kanäle/Samplerate bei Bedarf umzurechnen. Wichtig auf
-      // alten Geräten (OpenSL ES), die kein Float oder kein 48 kHz anbieten.
+      // Lets Oboe convert format/channels/sample rate if needed. Important on old
+      // devices (OpenSL ES) that offer neither float nor 48 kHz.
       ->setFormatConversionAllowed(true)
       ->setChannelConversionAllowed(true)
       ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
@@ -134,8 +135,8 @@ SA_EXPORT int32_t sa_start(const float* samples, int32_t count) {
     return -2;
   }
 
-  // Kleiner Puffer = geringe Latenz. 2 Bursts sind meist ein guter Kompromiss
-  // zwischen Latenz und Knackser-Freiheit.
+  // Small buffer = low latency. 2 bursts is usually a good compromise
+  // between latency and freedom from glitches.
   g_stream->setBufferSizeInFrames(g_stream->getFramesPerBurst() * 2);
 
   res = g_stream->requestStart();
@@ -157,4 +158,11 @@ SA_EXPORT void sa_stop(void) {
   stopLocked();
 }
 
-}  // extern "C"
+// Independent of the live stream: own renderer, own Steam Audio objects, no mutex needed.
+SA_EXPORT int32_t sa_render_wav(const char* path, float azimuth_deg, float distance_m,
+                                float seconds) {
+  return offline::renderToWavFile(path, makeTestSignal(), azimuth_deg, distance_m, seconds,
+                                  kSampleRate);
+}
+
+}

@@ -7,6 +7,7 @@ import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/devices/devices_page.dart';
 import 'package:provider/provider.dart';
+import 'package:open_wearable/apps/acoustic_anchor/view/spatial_audio_test_page.dart';
 
 class AcousticAnchorView extends StatefulWidget {
   final EarableAttitudeTracker _tracker;
@@ -76,6 +77,24 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
               ],),
             ),
           ),
+
+            // temporary audio test
+
+                    Card(
+            child: ListTile(
+              title: const Text('Spatial audio test (temporary)'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const SpatialAudioTestPage(),
+                ),
+              ),
+            ),
+          ),
+
+
+
+
           Expanded(
             child: Card(
               child: Padding(
