@@ -31,7 +31,7 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
     required this.wearable
   });
 
-  bool manualPosition = false;
+  
 
   Wearable? partner;
 
@@ -51,32 +51,6 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
         children: [
           DeviceRow(
               group: deviceGroup ?? WearableDisplayGroup.single(wearable: wearable),),
-          
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          "Set Position manually"
-                        ,),
-                        ),
-                      PlatformSwitch(
-                        value: manualPosition,
-                        onChanged: (newValue) {
-                          setState(() {
-                            manualPosition = newValue;
-                          });
-                        },
-                         ),
-                    ],
-                  ),
-              ],),
-            ),
-          ),
 
             // temporary audio test
 
@@ -91,9 +65,6 @@ class _AcousticAnchorViewState extends State<AcousticAnchorView> {
               ),
             ),
           ),
-
-
-
 
           Expanded(
             child: Card(

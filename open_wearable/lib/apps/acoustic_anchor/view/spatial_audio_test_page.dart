@@ -53,9 +53,9 @@ class _SpatialAudioTestPageState extends State<SpatialAudioTestPage> {
     }
   }
 
-  void _play(int angle) {
+  void play(int angle, double distance) {
     if (!_ensureStarted()) return;
-    _audio.setPosition(angleDeg: angle.toDouble(), distanceM: _distance);
+    _audio.setPosition(angleDeg: angle.toDouble(), distanceM: distance);
     setState(() => _selected = angle);
   }
 
@@ -70,7 +70,7 @@ class _SpatialAudioTestPageState extends State<SpatialAudioTestPage> {
     setState(() => _sequenceRunning = true);
     for (final angle in _angles) {
       if (id != _runId || !mounted) return;
-      _play(angle);
+      play(angle, _distance);
       await Future.delayed(_segmentDuration);
     }
     if (id == _runId && mounted) setState(() => _sequenceRunning = false);
@@ -107,7 +107,7 @@ class _SpatialAudioTestPageState extends State<SpatialAudioTestPage> {
                     onSelected: (_) {
                       _runId++; // a manual tap cancels a running sequence
                       setState(() => _sequenceRunning = false);
-                      _play(a);
+                      play(a, _distance);
                     },
                   ),
               ],
@@ -120,7 +120,7 @@ class _SpatialAudioTestPageState extends State<SpatialAudioTestPage> {
               value: _distance,
               onChanged: (v) {
                 setState(() => _distance = v);
-                if (_selected != null) _play(_selected!);
+                if (_selected != null) play(_selected!, _distance);
               },
             ),
             const SizedBox(height: 8),
